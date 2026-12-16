@@ -110,8 +110,17 @@ private:
                       const std::string& key, const CompilerOptions& options) const {
         [[maybe_unused]] GilScopedRelease gil_release;
         size_t first_root = 0;
+        std::exception_ptr last_error;
         for (;;) {
-            auto entry = disk_cache.entry(name, key, first_root);
+            auto entry = [&] {
+                try {
+                    return disk_cache.entry(name, key, first_root);
+                } catch (...) {
+                    // No root left to retry on: the earlier failure is the real error.
+                    if (last_error) std::rethrow_exception(last_error);
+                    throw;
+                }
+            }();
             try {
                 if (not entry.hit) {
                     backend.compile(source, entry.path, env, config, options);
@@ -132,6 +141,7 @@ private:
                 entry.abandoned = dynamic_cast<const IOTimeoutError*>(&error) != nullptr or
                                   std::string_view(error.what()).find("command timed out") != std::string_view::npos;
                 disk_cache.report_error(entry.root_index, error);
+                last_error = std::current_exception();
                 first_root = entry.root_index + 1;
                 if (first_root == disk_cache.paths.size()) throw;
             }

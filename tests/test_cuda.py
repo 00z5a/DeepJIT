@@ -137,6 +137,35 @@ else:
     assert not lazy_cache.exists(), 'importing the extension initialized the lazy runtime'
 
 
+def validate_compile_error_with_unusable_fallback_root(module_path, temporary_dir):
+    code = '''
+import importlib.util
+import sys
+import torch
+
+spec = importlib.util.spec_from_file_location('deep_jit_cuda_test', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.init_jit(sys.argv[2])
+try:
+    module.compile_invalid_registered_jit()
+except RuntimeError as exception:
+    assert 'command failed with exit code' in str(exception), str(exception)
+else:
+    raise AssertionError('invalid CUDA source unexpectedly compiled')
+'''
+    unusable = temporary_dir / 'unusable_cache_root'
+    unusable.touch()
+    env = os.environ.copy()
+    env['PYTHON_API_JIT_CACHE_DIR'] = f'{temporary_dir / "compile_error_cache"}:{unusable / "cache"}'
+    subprocess.run(
+        [sys.executable, '-c', code, str(module_path), str(TEST_CUDA_PROJECT)],
+        env=env,
+        check=True,
+        timeout=120,
+    )
+
+
 def validate_fork_after_lazy_init(module_path, temporary_dir):
     code = '''
 import importlib.util
@@ -812,6 +841,7 @@ def run_worker():
         else:
             raise AssertionError('invalid CUDA source unexpectedly compiled')
         assert module.run_registered_jit(33) == 34
+        validate_compile_error_with_unusable_fallback_root(module.__file__, temporary_dir)
         validate_compile_releases_gil(module, temporary_dir)
         validate_direct_disk_cache_publication(module.__file__, temporary_dir)
         validate_crashed_disk_cache_writer(module.__file__, temporary_dir)
